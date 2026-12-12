@@ -1,17 +1,18 @@
 # 铁路万花筒 · RailKale: Next
 
-一款综合铁路信息查询 App，界面采用 iOS 风格设计。基于 **uni-app（Vue 2）** 开发，一套代码可编译到 **Android App、iOS App、H5 与微信小程序**。
+一款综合铁路信息查询 App，界面采用 iOS 风格设计。基于 **uni-app（Vue 2）** 开发，**本仓库是网页端（PC端也套壳了本仓库），针对PC体验进行了优化**。
 
-> 目前主要发布安卓版，尚未上架应用商店，需通过官网下载 APK 安装。
+> 目前主要发布安卓版，网页端更新较缓慢，尚未上架应用商店，需通过官网下载 APK 安装。
 
 - 官网：<https://next.laide.net.cn>（APK 下载与项目介绍）
-- 仓库：<https://github.com/Laide140/RailKaleNext>
+- APP端仓库：<https://github.com/Laide140/RailKaleNext>
+- Web端仓库：<https://github.com/RailKale/RailKaleWeb>
 
-<a href="https://www.star-history.com/?repos=laide140%2Frailkalenext&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=railkale%2Frailkaleweb&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=laide140/railkalenext&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=laide140/railkalenext&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=laide140/railkalenext&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=railkale%2Frailkaleweb&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=railkale%2Frailkaleweb&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=railkale%2Frailkaleweb&type=date&legend=top-left" />
  </picture>
 </a>
 
