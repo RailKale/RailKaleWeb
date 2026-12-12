@@ -1,0 +1,619 @@
+<template>
+	<rk-desktop-shell page="home" :title="$t('app.name')">
+	<view class="home" :style="themeStyle">
+
+		<!-- Hero：问候 + 顶部搜索（宽屏下独占一行） -->
+		<view class="hero">
+			<view class="hero-text">
+				<text class="hero-title">{{ $t('app.name') }}</text>
+				<text class="hero-sub">{{ $t('app.tagline') }} · RailKale: Next</text>
+			</view>
+
+			<!-- 搜索框：输入车次或车站，边输入边给候选 -->
+			<view class="search-wrap">
+				<view class="search-section">
+					<i class="fas fa-search search-icon"></i>
+					<input
+						class="search-input"
+						v-model="searchText"
+						:placeholder="$t('home.searchPlaceholder')"
+						placeholder-class="search-placeholder"
+						confirm-type="search"
+						@input="onSearchInput"
+						@focus="onSearchFocus"
+						@confirm="doSearch"
+					/>
+					<text class="search-cancel" v-if="searchText" @click="clearSearch">✕</text>
+					<view class="search-btn" @click="doSearch">{{ $t('home.search') }}</view>
+				</view>
+
+				<!-- 候选列表：点选直接进对应页面，继续输入则实时刷新 -->
+				<view class="suggest" v-if="showSuggest && suggestions.length">
+					<scroll-view class="suggest-scroll" scroll-y>
+						<view
+							class="suggest-item"
+							v-for="(it, i) in suggestions"
+							:key="it.kind + it.value + i"
+							hover-class="suggest-hover"
+							@tap="pickSuggestion(it)"
+						>
+							<i class="fas suggest-icon" :class="kindIcon(it.kind)"></i>
+							<view class="suggest-body">
+								<text class="suggest-name">{{ it.value }}</text>
+								<text class="suggest-meta">{{ it.meta }}</text>
+							</view>
+							<text class="suggest-kind">{{ kindLabel(it.kind) }}</text>
+						</view>
+					</scroll-view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 点空白处收起候选 -->
+		<view class="suggest-mask" v-if="showSuggest && suggestions.length" @tap="hideSuggest"></view>
+		<view class="quick-trains" v-if="recentTrains.length">
+			<text class="quick-label">{{ $t('home.recent') }}</text>
+			<text class="quick-chip" v-for="t in recentTrains" :key="t" @click="goTrainDetail(t)">{{ t }}</text>
+		</view>
+
+		<!-- 模式一：分区卡片（宽屏三列并排） -->
+		<template v-if="homeLayout === 'card'">
+			<view class="section-grid">
+				<view
+					class="section-card"
+					v-for="sec in sections"
+					:key="sec.id"
+					@click="goToSection(sec.id)"
+				>
+					<view class="card-overlay">
+						<!-- 图标与标题同一行 -->
+						<view class="card-top">
+							<view class="card-icon">
+								<i class="fas" :class="sec.icon"></i>
+							</view>
+							<text class="card-title">{{ sec.titleKey ? $t(sec.titleKey) : sec.title }}</text>
+							<text class="card-arrow">›</text>
+						</view>
+						<text class="card-subtitle">{{ sec.subtitleKey ? $t(sec.subtitleKey) : sec.subtitle }}</text>
+						<view class="card-tags">
+							<text class="card-tag" v-for="fid in sec.features" :key="fid">{{ featureLabel(fid) }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+		</template>
+
+		<!-- 模式二：宫格（宽屏按分区分块，每块内部多列） -->
+		<template v-if="homeLayout === 'grid'">
+			<view class="section-block" v-for="sec in sections" :key="sec.id">
+				<view class="grid-section-title">
+					<i class="fas" :class="sec.icon"></i>
+					<text>{{ sec.titleKey ? $t(sec.titleKey) : sec.title }}</text>
+				</view>
+				<view class="grid">
+					<view class="grid-item" v-for="fid in sec.features" :key="fid" @click="goToPage(featurePath(fid))">
+						<view class="grid-icon">
+							<i class="fas grid-icon-text" :class="featureIcon(fid)"></i>
+						</view>
+						<text class="grid-label">{{ featureLabel(fid) }}</text>
+					</view>
+				</view>
+			</view>
+		</template>
+
+		<!-- 模式三：自定义卡片 -->
+		<template v-if="homeLayout === 'custom'">
+			<view class="section-grid">
+				<view
+					class="section-card custom-card"
+					:class="{ 'has-bg': !!card.bgImage }"
+					v-for="card in customCards"
+					:key="card.id"
+					:style="customCardStyle(card)"
+					@click="goToCustom(card.id)"
+				>
+					<view class="card-overlay">
+						<view class="card-top">
+							<view class="card-icon">
+								<i class="fas fa-th-large"></i>
+							</view>
+							<text class="card-arrow">›</text>
+						</view>
+						<text class="card-title">{{ card.title || '未命名卡片' }}</text>
+						<view class="card-tags">
+							<text class="card-tag" v-for="fid in card.features" :key="fid">{{ featureLabel(fid) }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+			<view class="empty-custom" v-if="!customCards.length" @click="goEditor">
+				<i class="fas fa-palette"></i>
+				<text>还没有自定义卡片，去创建</text>
+			</view>
+		</template>
+
+		<app-toast ref="toast" />
+		<app-modal ref="modal" />
+	</view>
+	</rk-desktop-shell>
+</template>
+
+<script>
+	import { t as $t } from '@/common/i18n.js'
+
+	import { FEATURES, SECTIONS, getFeature } from '@/common/features.js'
+	import { getTelecode, matchStations } from '@/common/station.js'
+	import { matchFreightStations } from '@/common/freight.js'
+	import { preselectTrain } from '@/service/api.js'
+	import { openPage, openTrain, openStation } from '@/common/nav.js'
+
+	export default {
+		data() {
+			return {
+				sections: SECTIONS,
+				allFeatures: FEATURES,
+				searchText: '',
+				suggestions: [],
+				showSuggest: false,
+				searchTimer: null,
+				searchSeq: 0
+			}
+		},
+		computed: {
+			homeLayout() { return this.$store.state.settings.homeLayout },
+			customCards() { return this.$store.state.settings.customCards },
+			// 最近查询过的车次（来自 Vuex 搜索历史）
+			recentTrains() {
+				const list = this.$store.state.searchHistory || []
+				const seen = []
+				for (const item of list) {
+					const no = typeof item === 'string' ? item : (item && (item.train || item.trainNo))
+					if (no && seen.indexOf(no) < 0) seen.push(no)
+					if (seen.length >= 6) break
+				}
+				return seen
+			}
+		},
+		methods: {
+			featureIcon(id) { const f = getFeature(id); return f ? f.icon : 'fa-question' },
+			featureLabel(id) {
+				const f = getFeature(id)
+				if (!f) return id
+				return f.labelKey ? this.$t(f.labelKey) : f.label
+			},
+			featurePath(id) { const f = getFeature(id); return f ? f.path : id },
+
+			// ===== 搜索候选 =====
+			onSearchFocus() {
+				if (this.suggestions.length) this.showSuggest = true
+			},
+			onSearchInput() {
+				if (this.searchTimer) clearTimeout(this.searchTimer)
+				const kw = String(this.searchText || '').trim().replace(/站$/, '')
+				if (!kw) {
+					this.suggestions = []
+					this.showSuggest = false
+					return
+				}
+				// 防抖：输入停顿 260ms 后再查
+				this.searchTimer = setTimeout(() => this.buildSuggestions(kw), 260)
+			},
+			/**
+			 * 生成候选：车站（查本地车站表）+ 车次（RailGo 车次预选）
+			 * 两者并发，谁先到先显示，最终合并。
+			 */
+			async buildSuggestions(kw) {
+				const seq = ++this.searchSeq
+				const out = []
+
+				// 车站：本地车站表前缀/包含匹配，最多 5 条
+				try {
+					const stations = await matchStations(kw, 0)
+					stations.forEach(x => out.push({
+						kind: 'station',
+						value: x.name,
+						meta: [x.city, x.telecode].filter(Boolean).join(' · '),
+						telecode: x.telecode
+					}))
+				} catch (e) {}
+
+				// 货运站：本地快照数据（static/data/freight-stations.json，首次查询时加载）
+				try {
+					const fgs = await matchFreightStations(kw, 20)
+					fgs.forEach(x => out.push({
+						kind: 'freight',
+						value: x.name,
+						// 货运站展示 TMISM（95306 主键），不用电报码
+						meta: [x.bureau, 'TMISM ' + x.tmism].filter(Boolean).join(' · '),
+						tmism: x.tmism,
+						candidate: x
+					}))
+				} catch (e) {}
+
+				// 车次：RailGo 预选词，最多 6 条
+				try {
+					const trains = await preselectTrain(kw)
+					trains.forEach(no => out.push({
+						kind: 'train',
+						value: no,
+						meta: '车次'
+					}))
+				} catch (e) {}
+
+				// 丢弃过期结果
+				if (seq !== this.searchSeq) return
+				// 不再限制总数，由列表的滚动容器承载
+				this.suggestions = out
+				this.showSuggest = out.length > 0
+			},
+			hideSuggest() {
+				this.showSuggest = false
+			},
+			clearSearch() {
+				this.searchText = ''
+				this.suggestions = []
+				this.showSuggest = false
+			},
+			/** 候选类型 → 图标 */
+			kindIcon(kind) {
+				if (kind === 'station') return 'fa-location-dot'
+				if (kind === 'freight') return 'fa-box'
+				return 'fa-train'
+			},
+			/** 候选类型 → 右侧标签 */
+			kindLabel(kind) {
+				if (kind === 'station') return '车站'
+				if (kind === 'freight') return '货运'
+				return '车次'
+			},
+			pickSuggestion(it) {
+				this.showSuggest = false
+				if (it.kind === 'freight') {
+					// 跳车站页展示货运卡片（带 kind 区分，避免同名客运站先命中）
+					openStation(it.value, 'kind=freight')
+					return
+				}
+				if (it.kind === 'station') {
+					openStation(it.value)
+					return
+				}
+				this.searchText = it.value
+				this.goTrainDetail(it.value)
+			},
+
+			/**
+			 * 顶部统一搜索：输入可能是车次也可能是车站。
+			 * 判定方式：去掉末尾的「站」字后，能在车站表里查到就是车站，
+			 * 否则按车次处理。
+			 */
+			async doSearch() {
+				let q = String(this.searchText || '').trim()
+				if (!q) {
+					this.toast($t('msg.enterTrainOrStation'))
+					return
+				}
+				// 自动剔除末尾的「站」字（北京南站 → 北京南）
+				q = q.replace(/站$/, '')
+				if (!q) {
+					this.toast($t('msg.enterTrainOrStation'))
+					return
+				}
+
+				// 先按车站名查表
+				let telecode = null
+				try {
+					telecode = await getTelecode(q)
+				} catch (e) { /* 车站表加载失败则按车次处理 */ }
+
+				if (telecode) {
+					// 是车站 → 进车站卡片页
+					openStation(q)
+					return
+				}
+
+				// 不是车站 → 当作车次
+				this.goTrainDetail(q.toUpperCase())
+			},
+			goTrainDetail(trainNo) {
+				if (!trainNo) return
+				this.$store.commit('addSearchHistory', { train: trainNo, time: Date.now() })
+				openTrain(trainNo)
+			},
+			customCardStyle(card) {
+				if (card.bgImage) {
+					return {
+						backgroundImage: `url(${card.bgImage})`,
+						backgroundSize: 'cover',
+						backgroundPosition: 'center',
+						transform: 'translateZ(0)'
+					}
+				}
+				// 无背景图时统一使用主题色淡底（不再逐卡片配色）
+				return { backgroundColor: 'var(--theme-soft)' }
+			},
+			goToPage(path) {
+				openPage(path)
+			},
+			goToSection(id) {
+				uni.navigateTo({ url: `/pages/section-detail/section-detail?id=${id}` })
+			},
+			goToCustom(cardId) {
+				uni.navigateTo({ url: `/pages/section-detail/section-detail?id=custom-${cardId}` })
+			},
+			goEditor() {
+				uni.navigateTo({ url: '/pages/custom-editor/custom-editor' })
+			}
+		}
+	}
+</script>
+
+<style lang="scss">
+	.home {
+		padding: 0 16px 24px;
+		background: var(--bg);
+		min-height: 100vh;
+	}
+
+	/* ===== Hero：标题与搜索 ===== */
+	.hero {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 16px 0 0;
+	}
+	.hero-text { display: flex; flex-direction: column; gap: 2px; }
+	.hero-title { font-size: 22px; font-weight: 800; color: var(--label); letter-spacing: -0.02em; }
+	.hero-sub { font-size: 13px; color: var(--secondary); }
+
+	/* ===== Search ===== */
+	/* 搜索框外层：给候选列表定位用 */
+	.search-wrap { position: relative; z-index: 20; }
+	/* 候选列表 */
+	.suggest {
+		position: absolute;
+		left: 0; right: 0; top: 100%;
+		margin-top: 6px;
+		background: var(--card);
+		border-radius: 12px;
+		border: 1px solid var(--theme-border);
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+		overflow: hidden;
+		z-index: 30;
+	}
+	/* 列表可滚动，最多显示约 6 条 */
+	.suggest-scroll { max-height: 330px; }
+	.suggest-item {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 11px 14px;
+		border-bottom: 1px solid var(--separator);
+		cursor: pointer;
+	}
+	.suggest-item:last-child { border-bottom: none; }
+	.suggest-hover { background: var(--fill); }
+	.suggest-icon { font-size: 14px; color: var(--theme-text); flex-shrink: 0; }
+	.suggest-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+	.suggest-name { font-size: 15px; font-weight: 600; color: var(--label); }
+	.suggest-meta { font-size: 11px; color: var(--secondary); }
+	.suggest-kind { font-size: 11px; color: var(--secondary); flex-shrink: 0; }
+
+	/* 点空白收起候选 */
+	.suggest-mask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; }
+
+	.search-section {
+		display: flex; align-items: center; gap: 10px;
+		background: var(--card);
+		backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+		border-radius: 12px; padding: 10px 10px 10px 16px;
+		box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+		border: 1px solid var(--theme-border);
+	}
+	.search-icon { font-size: 17px; color: var(--theme-text); }
+	.search-input { flex: 1; font-size: 16px; color: var(--label); height: 38px; }
+	.search-placeholder { color: var(--secondary); }
+	.search-cancel { font-size: 15px; color: var(--secondary); padding: 0 6px; cursor: pointer; }
+	.search-btn {
+		flex-shrink: 0;
+		background: var(--theme);
+		color: #fff;
+		font-size: 14px;
+		font-weight: 600;
+		border-radius: 10px;
+		padding: 8px 16px;
+		line-height: 1.2;
+		cursor: pointer;
+	}
+	.quick-trains { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
+	.quick-label { font-size: 12px; color: var(--secondary); }
+	.quick-chip {
+		font-size: 13px; font-weight: 600;
+		color: var(--theme-text);
+		background: var(--theme-fill);
+		border-radius: 20px;
+		padding: 3px 12px;
+		cursor: pointer;
+	}
+	.quick-chip:hover { background: var(--theme-fill-strong); }
+
+	/* ===== 分区卡片 ===== */
+	.section-grid {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+		margin-top: 14px;
+	}
+	.section-card {
+		position: relative;
+		border-radius: 16px;
+		overflow: hidden;
+		padding: 18px 20px 20px;
+		background: var(--card);
+		border: 1px solid var(--theme-border);
+		box-shadow: 0 2px 16px rgba(0,0,0,0.06);
+		display: flex;
+		flex-direction: column;
+		cursor: pointer;
+		transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+	}
+	.section-card:hover {
+		transform: translateY(-2px);
+		box-shadow: 0 8px 26px rgba(0,0,0,0.10);
+		border-color: var(--theme);
+	}
+
+	/* ===== 自定义卡片：主题色淡底 + 白色 3px 边框 ===== */
+	.custom-card {
+		border: 3px solid #fff;
+		box-shadow: 0 2px 16px rgba(0,0,0,0.12);
+	}
+	/* 自定义卡片设了背景图时，压一层中性白色渐变保证文字可读（非彩色遮罩） */
+	.custom-card.has-bg {
+		padding: 0;
+	}
+	.custom-card.has-bg .card-overlay {
+		background: linear-gradient(to bottom, rgba(255,255,255,0.35) 0%, rgba(255,255,255,0.92) 62%);
+		padding: 18px 20px 20px;
+	}
+
+	/* 卡片内容容器：卡片本身已有内边距，这里只做纵向排布。
+	 * 不能再绝对定位 —— 否则内容被 overflow:hidden 裁掉，
+	 * 且卡片高度不随内容增长（表现为「分区卡片显示不完全」） */
+	.card-overlay {
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		box-sizing: border-box;
+	}
+
+	.card-top {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		margin-bottom: 10px;
+	}
+
+	/* 图标无底色：直接用主题色绘制字形 */
+	.card-icon {
+		width: 42px;
+		height: 42px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		i { font-size: 24px; color: var(--theme); }
+	}
+
+	.card-arrow {
+		margin-left: auto;   /* 箭头始终靠右 */
+		font-size: 28px;
+		color: var(--secondary);
+		font-weight: 300;
+		margin-top: 6px;
+	}
+
+	/* 标题在图标右侧，不再独占一行 */
+	.card-title {
+		font-size: 18px;
+		font-weight: 700;
+		color: var(--label);
+		flex: 1;
+		min-width: 0;
+	}
+
+	.card-subtitle {
+		font-size: 13px;
+		color: var(--secondary);
+		font-weight: 400;
+		margin-bottom: 10px;
+	}
+
+	.card-tags {
+		display: flex;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+
+	.card-tag {
+		padding: 3px 10px;
+		background: var(--theme-fill);
+		border-radius: 20px;
+		font-size: 11px;
+		color: var(--theme-text);
+		font-weight: 500;
+	}
+
+	/* ===== Grid Mode ===== */
+	.section-block { margin-bottom: 20px; }
+	.grid-section-title {
+		display: flex; align-items: center; gap: 8px;
+		font-size: 15px; font-weight: 700; color: var(--label);
+		margin-bottom: 10px; padding-left: 4px;
+		i { color: var(--theme-text); font-size: 15px; }
+	}
+	.grid {
+		display: flex; flex-wrap: wrap;
+		background: var(--card);
+		border-radius: 14px; padding: 8px 0;
+		box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+	}
+	.grid-item { width: 25%; display: flex; flex-direction: column; align-items: center; padding: 14px 0; cursor: pointer; border-radius: 10px; }
+	.grid-item:hover { background: var(--fill); }
+	.grid-icon {
+		width: 36px; height: 36px; border-radius: 10px;
+		display: flex; align-items: center; justify-content: center;
+		margin-bottom: 6px;
+		background: var(--theme-fill);
+	}
+	.grid-icon-text { font-size: 18px; color: var(--theme-text); }
+	.grid-label { font-size: 12px; color: var(--label); font-weight: 500; }
+
+	/* ===== Custom mode empty ===== */
+	.empty-custom {
+		display: flex; flex-direction: column; align-items: center; gap: 10px;
+		padding: 60px 0; color: var(--secondary); font-size: 15px;
+		cursor: pointer;
+		i { font-size: 40px; color: var(--secondary); }
+	}
+
+	/* =========================================================
+	 * 桌面端（宽屏）布局
+	 * 内容区由 rk-desktop-shell 提供留白与最大宽度，
+	 * 这里只负责把卡片排成多列，让宽屏空间被真正利用。
+	 * ========================================================= */
+	@media (min-width: 900px) {
+		.home { padding: 0 0 24px; min-height: 0; }
+
+		/* Hero：标题左、搜索右，横向排布 */
+		.hero {
+			flex-direction: row;
+			align-items: flex-end;
+			gap: 32px;
+			padding: 4px 0 0;
+		}
+		.hero-text { flex-shrink: 0; padding-bottom: 6px; }
+		.hero-title { font-size: 30px; }
+		.hero-sub { font-size: 14px; }
+		.search-wrap { flex: 1; max-width: 640px; margin-left: auto; }
+		.search-section { padding: 6px 8px 6px 16px; height: 52px; }
+		.search-input { font-size: 15px; }
+
+		/* 分区卡片：三列等宽 */
+		.section-grid {
+			display: grid;
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+			gap: 20px;
+			margin-top: 26px;
+			align-items: stretch;
+		}
+		.section-card { margin: 0; height: 100%; box-sizing: border-box; }
+
+		/* 宫格：每行 6 列，紧凑铺开 */
+		.grid { padding: 10px 6px; }
+		.grid-item { width: calc(100% / 6); padding: 16px 0; }
+
+		/* 自定义卡片同样三列 */
+		.custom-card { min-height: 140px; }
+
+		.empty-custom { padding: 80px 0; }
+	}
+</style>

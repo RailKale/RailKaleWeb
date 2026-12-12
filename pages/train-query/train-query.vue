@@ -1,0 +1,518 @@
+<template>
+	<rk-desktop-shell page="train-query" :title="$t('train.queryTitle')">
+	<view class="page" :style="themeStyle">
+
+		<!-- 搜索表单 -->
+		<view class="search-form">
+			<view class="form-row">
+				<view class="form-item">
+					<text class="form-label">{{ $t('train.departStation') }}</text>
+					<input class="form-input" v-model="from" :placeholder="$t('ph.beijingSouth')" @confirm="swapStation" />
+				</view>
+				<view class="swap-btn" @tap="swapStation">
+					<text>⇄</text>
+				</view>
+				<view class="form-item">
+					<text class="form-label">{{ $t('train.arriveStation') }}</text>
+					<input class="form-input" v-model="to" :placeholder="$t('ph.shanghaiHongqiao')" @confirm="searchTrains" />
+				</view>
+			</view>
+			<view class="form-row date-row">
+				<view class="form-item date-item">
+					<text class="form-label">{{ $t('travel.date') }}</text>
+					<view class="date-picker" @tap="pickDate">{{ date }}</view>
+				</view>
+				<button class="search-btn" @tap="searchTrains" :loading="loading">{{ $t('train.query') }}</button>
+			</view>
+		</view>
+
+		<!-- 历史/快捷选择 -->
+		<view class="quick-stations" v-if="!searched">
+			<view class="section-title">{{ $t('train.recentStations') }}</view>
+			<view class="station-tags">
+				<view class="tag" v-for="(s, i) in quickStations" :key="i" @tap="fillStation(s)">{{ s }}</view>
+			</view>
+		</view>
+
+		<!-- 查询结果 -->
+		<view class="result-section" v-if="searched">
+			<view class="result-header">
+				<text class="result-route">{{ result.from }} → {{ result.to }}</text>
+				<text class="result-date">{{ result.date }}</text>
+			</view>
+			<view class="result-count" v-if="result.total !== undefined">
+				{{ $t('train.foundCount') }} <text class="count-num">{{ result.total }}</text> {{ $t('station.trainCount') }}
+			</view>
+			<view class="train-list" v-if="trains.length > 0">
+				<!-- v-for 用 template 包裹，让「车次行 + 时刻表」共享同一个作用域 -->
+				<template v-for="(train, index) in trains">
+				<view class="train-card" :key="'r' + index"
+					@tap="goToTimetable(train.trainNo)">
+					<view class="train-header">
+						<text class="train-no">{{ train.trainNo }}</text>
+						<text class="train-duration">{{ train.duration }}</text>
+					</view>
+					<view class="train-stations">
+						<view class="station-item">
+							<view class="station-badge origin">{{ $t('train.originShort') }}</view>
+							<view class="station-dot"></view>
+							<text class="station-name">{{ train.fromStation }}</text>
+						</view>
+						<view class="station-line"></view>
+						<view class="station-item">
+							<text class="station-name">{{ train.toStation }}</text>
+							<view class="station-dot arrival"></view>
+							<view class="station-badge terminal">{{ $t('train.terminusShort') }}</view>
+						</view>
+					</view>
+					<view class="train-time">
+						<text class="time-value">{{ train.fromTime }}</text>
+						<text class="time-sep">→</text>
+						<text class="time-value">{{ train.toTime }}</text>
+						<!-- 展开/收起该车次时刻表 -->
+						<view
+							class="train-expand"
+							:class="{ open: expandedTrain === train.trainNo }"
+							@tap.stop="toggleDetail(train)"
+						>
+							<i class="fas fa-chevron-down"></i>
+						</view>
+					</view>
+					<!-- 余票信息（仅显示有票的席别） -->
+					<view class="ticket-row" v-if="availableSeats(train).length">
+						<text class="ticket-label">{{ $t('train.leftTickets') }}</text>
+						<view class="ticket-tags">
+							<view class="ticket-tag" v-for="(seat, i) in availableSeats(train)" :key="i">
+								<text class="ticket-name">{{ seat.name }}</text>
+								<text class="ticket-value">{{ seat.value }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+				<!-- 展开的时刻表：该车次经停站 -->
+				<view class="train-detail" :key="'d' + index" v-if="expandedTrain === train.trainNo">
+					<view class="loading-inline" v-if="detailLoading">{{ $t('common.loading') }}</view>
+					<view class="empty-inline" v-else-if="!detailStops.length">{{ $t('train.noTimetable') }}</view>
+					<template v-else>
+						<view class="detail-stop" v-for="(st, si) in detailStops" :key="si">
+							<text class="ds-no">{{ st.station_no }}</text>
+							<!-- 站名可点：跳车站查询 -->
+							<text
+								class="ds-name tappable"
+								:class="{ now: isCurrentStation(st.station_name) }"
+								@tap.stop="goStationQuery(st.station_name)"
+							>{{ st.station_name }}</text>
+							<!-- 到/开分开写，避免「06:00 / 06:03」被误读成耗时 -->
+							<text class="ds-time">
+								<text v-if="st.arrive_time" class="ds-arr">{{ st.arrive_time }} 到</text>
+								<text v-if="st.depart_time && st.depart_time !== st.arrive_time" class="ds-dep">{{ st.depart_time }} 开</text>
+								<text v-if="!st.arrive_time && !st.depart_time">—</text>
+							</text>
+						</view>
+					</template>
+				</view>
+				</template>
+			</view>
+			<view class="empty-state" v-if="trains.length === 0 && !loading">
+				<text>未查询到车次信息</text>
+			</view>
+			<view class="elapsed" v-if="result.elapsed">
+				查询耗时: {{ result.elapsed }}
+			</view>
+		</view>
+		<app-toast ref="toast" />
+		<app-date-picker ref="datePick" />
+	</view>
+	</rk-desktop-shell>
+</template>
+
+<script>
+	import { t as $t } from '@/common/i18n.js'
+
+	import { getTrains, getLeftTickets, getTrainTimeTable } from '@/service/api.js'
+	import { openPage, openStation } from '@/common/nav.js'
+	import { getName, resolveTelecode } from '@/common/station.js'
+
+	// 席别 显示顺序 & 中文名
+	const SEAT_TYPES = [
+		{ key: 'businessSeat', name: $t('seat.business') },
+		{ key: 'premiumFirstClass', name: $t('seat.premiumFirst') },
+		{ key: 'firstClass', name: $t('seat.first') },
+		{ key: 'secondClass', name: $t('seat.second') },
+		{ key: 'advancedSleeper', name: '高级软卧' },
+		{ key: 'softSleeper', name: $t('seat.softSleeper') },
+		{ key: 'hardSleeper', name: $t('seat.hardSleeper') },
+		{ key: 'softSeat', name: '软座' },
+		{ key: 'hardSeat', name: $t('seat.hardSeat') },
+		{ key: 'noSeat', name: $t('seat.noSeat') },
+		{ key: 'other', name: $t('idType.qt') }
+	]
+
+	export default {
+		data() {
+			return {
+				from: '',
+				to: '',
+				date: '',
+				loading: false,
+				searched: false,
+				result: {},
+				trains: [],
+				seatMap: {},       // key: trainNo|fromTime|toTime → { seatKey: value }
+				expandedTrain: '',  // 当前展开时刻表的车次号
+				detailStops: [],    // 展开车次的经停站
+				detailLoading: false,
+				quickStations: ['北京南', '上海虹桥', '广州南', '深圳北', '杭州东', '成都东', '武汉', '南京南']
+			}
+		},
+		onLoad() {
+			const d = new Date()
+			this.date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+		},
+		methods: {
+			swapStation() {
+				const tmp = this.from
+				this.from = this.to
+				this.to = tmp
+			},
+			async pickDate() {
+				const v = await this.datePick({ value: this.date, title: $t('travel.rideDate') })
+				if (v) this.date = v
+			},
+			fillStation(name) {
+				if (!this.from) {
+					this.from = name
+				} else if (!this.to) {
+					this.to = name
+				} else {
+					this.from = name
+					this.to = ''
+				}
+			},
+			async searchTrains() {
+				if (!this.from.trim()) {
+					this.toast($t('msg.enterDepartStation'))
+					return
+				}
+				if (!this.to.trim()) {
+					this.toast($t('msg.enterArriveStation'))
+					return
+				}
+				this.loading = true
+				this.searched = true
+				try {
+					const fromVal = this.from.trim()
+					const toVal = this.to.trim()
+					const res = await getTrains(fromVal, toVal, this.date)
+					if (res.success) {
+						this.result = res
+						const list = res.trains || []
+						this.trains = await Promise.all(list.map(async (train) => ({
+							...train,
+							fromStation: (await getName(train.fromStation)) || train.fromStation,
+							toStation: (await getName(train.toStation)) || train.toStation
+						})))
+						// 并行获取余票信息
+						this.fetchLeftTickets(fromVal, toVal)
+					} else {
+						this.trains = []
+						this.seatMap = {}
+						this.toast($t('msg.queryFailed'))
+					}
+				} catch (err) {
+					this.trains = []
+					this.seatMap = {}
+					this.toast($t('msg.networkAbnormal'))
+				} finally {
+					this.loading = false
+				}
+			},
+			// 解析出发/到达站为电报码并请求余票
+			async fetchLeftTickets(fromVal, toVal) {
+				try {
+					const [fromTc, toTc] = await Promise.all([
+						resolveTelecode(fromVal),
+						resolveTelecode(toVal)
+					])
+					const fromCode = fromTc.telecode
+					const toCode = toTc.telecode
+					if (!fromCode || !toCode) return
+					const { success, trains } = await getLeftTickets(fromCode, toCode, this.date)
+					if (!success || !Array.isArray(trains)) return
+					const map = {}
+					for (const t of trains) {
+						if (!t.seats) continue
+						const key = `${t.trainNo}|${t.fromTime}|${t.toTime}`
+						map[key] = t.seats
+					}
+					this.seatMap = map
+				} catch (e) {
+					// 余票查询失败不影响车次展示
+					console.error($t('msg.ticketQueryFailed'), e)
+				}
+			},
+			// 返回某车次"非--"的席别
+			availableSeats(train) {
+				const key = `${train.trainNo}|${train.fromTime}|${train.toTime}`
+				const seats = this.seatMap[key]
+				if (!seats) return []
+				const result = []
+				for (const st of SEAT_TYPES) {
+					const val = seats[st.key]
+					if (val != null && val !== '--' && val !== '') {
+						result.push({ name: st.name, value: val })
+					}
+				}
+				return result
+			},
+			/** 点击站名 → 车站查询 */
+			goStationQuery(name) {
+				const n = String(name || '').trim().replace(/站$/, '')
+				if (!n) return
+				uni.navigateTo({
+					url: `/pages/station-query/station-query?name=${encodeURIComponent(n)}`
+				})
+			},
+
+			/** 该站是否为本次查询的出发/到达站（时刻表里高亮） */
+			isCurrentStation(name) {
+				const n = String(name || '').replace(/站$/, '')
+				if (!n) return false
+				const f = String(this.from || '').replace(/站$/, '')
+				const t = String(this.to || '').replace(/站$/, '')
+				return n === f || n === t
+			},
+
+			/**
+			 * 展开 / 收起某车次的时刻表
+			 * 已展开则收起；展开另一趟时重新拉取
+			 */
+			async toggleDetail(train) {
+				const no = train && train.trainNo
+				if (!no) return
+				if (this.expandedTrain === no) {
+					this.expandedTrain = ''
+					return
+				}
+				this.expandedTrain = no
+				this.detailStops = []
+				this.detailLoading = true
+				try {
+					const res = await getTrainTimeTable(no, this.date)
+					// 期间用户可能又点了别的车次，丢弃过期结果
+					if (this.expandedTrain !== no) return
+					const d = (res && res.code === 0 && res.data) ? res.data : null
+					this.detailStops = (d && d.stops) || []
+				} catch (e) {
+					this.detailStops = []
+				} finally {
+					if (this.expandedTrain === no) this.detailLoading = false
+				}
+			},
+
+			goToTimetable(trainNo) {
+				uni.navigateTo({
+					url: `/pages/timetable/timetable?train=${trainNo}&date=${this.date}`
+				})
+			}
+		}
+	}
+</script>
+
+<style lang="scss">
+.page { background: #f2f2f7; min-height: 100vh; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
+
+.search-form { background: rgba(255,255,255,0.8); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-radius: 14px; padding: 20px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border: 0.5px solid rgba(60,60,67,0.06); }
+.form-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.form-row:last-child { margin-bottom: 0; }
+.form-item { flex: 1; }
+.form-label { font-size: 13px; font-weight: 600; color: #8e8e93; margin-bottom: 4px; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
+.form-input { width: 100%; font-size: 17px; color: var(--label); padding: 0 14px; background: #f5f7fa; border-radius: 10px; border: none; outline: none; box-sizing: border-box; height: 52px; line-height: 52px; }
+
+.swap-btn { flex-shrink: 0; width: 38px; height: 38px; border-radius: 50%; background: #f2f2f7; display: flex; align-items: center; justify-content: center; margin-top: 18px; font-size: 18px; color: var(--theme-text); }
+.swap-btn:active { background: #e5e5ea; }
+.date-row { align-items: flex-end; }
+.date-item { flex: 1; }
+.date-picker { font-size: 17px; color: var(--label); padding: 0 14px; background: #f5f7fa; border-radius: 10px; height: 52px; display: flex; align-items: center; box-sizing: border-box; }
+
+.search-btn { flex-shrink: 0; background: #007aff; color: #fff; font-size: 16px; font-weight: 600; padding: 0 28px; height: 44px; line-height: 44px; border-radius: 22px; border: none; margin: 0; }
+.search-btn:active { opacity: 0.8; }
+
+.section-title { font-size: 13px; font-weight: 600; color: #8e8e93; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; padding-left: 4px; }
+.station-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag { padding: 8px 16px; background: rgba(255,255,255,0.8); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-radius: 20px; font-size: 14px; color: #1c1c1e; font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,0.04); border: 0.5px solid rgba(60,60,67,0.06); }
+.tag:active { background: rgba(255,255,255,0.5); }
+
+.result-section { margin-top: 8px; }
+.result-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; padding: 0 4px; }
+.result-route { font-size: 17px; font-weight: 700; color: #1c1c1e; }
+.result-date { font-size: 14px; color: #8e8e93; }
+.result-count { font-size: 13px; color: #8e8e93; margin-bottom: 12px; padding: 0 4px; }
+.count-num { color: #007aff; font-weight: 600; }
+
+.train-list { display: flex; flex-direction: column; gap: 10px; }
+.train-card { background: rgba(255,255,255,0.8); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-radius: 14px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border: 0.5px solid rgba(60,60,67,0.06); }
+.train-card:active { opacity: 0.7; }
+.train-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.train-no { font-size: 20px; font-weight: 700; color: #007aff; }
+.train-duration { font-size: 14px; color: #8e8e93; background: #f2f2f7; padding: 2px 10px; border-radius: 10px; }
+
+.train-stations { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.station-item { display: flex; align-items: center; gap: 6px; }
+.station-dot { width: 8px; height: 8px; border-radius: 50%; background: #007aff; }
+.station-dot.arrival { background: #ff3b30; }
+.station-line { flex: 1; height: 1px; border-top: 1px dashed #c6c6c8; }
+.station-name { font-size: 14px; color: #3a3a3c; font-weight: 500; }
+
+/* 始发/终到小方格标注 */
+.station-badge {
+	font-size: 11px;
+	font-weight: 700;
+	color: #fff;
+	width: 18px;
+	height: 18px;
+	line-height: 18px;
+	text-align: center;
+	border-radius: 4px;
+	flex-shrink: 0;
+	user-select: none;
+}
+.station-badge.origin { background: #f5a623; }   /* 始发站：黄色 */
+.station-badge.terminal { background: #34c759; } /* 终到站：绿色 */
+
+.train-time { display: flex; align-items: center; gap: 8px; padding-left: 14px; }
+.time-value { font-size: 15px; color: #1c1c1e; font-weight: 600; }
+.time-sep { font-size: 12px; color: #c6c6c8; }
+
+/* ===== 余票 ===== */
+.ticket-row { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 0.5px solid rgba(60,60,67,0.08); }
+.ticket-label { font-size: 12px; color: #8e8e93; font-weight: 600; flex-shrink: 0; padding-top: 2px; }
+.ticket-tags { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.ticket-tag { display: flex; align-items: baseline; gap: 5px; padding: 3px 9px; background: rgba(52,199,89,0.12); border-radius: 8px; }
+.ticket-name { font-size: 12px; color: #2e7d46; font-weight: 600; }
+.ticket-value { font-size: 12px; color: #34c759; font-weight: 700; }
+
+.empty-state { text-align: center; padding: 60px 0; color: #8e8e93; font-size: 15px; }
+.elapsed { text-align: center; padding: 12px 0; font-size: 12px; color: #c6c6c8; }
+
+/* 展开时刻表箭头 */
+.train-expand {
+	margin-left: auto;
+	width: 22px;
+	height: 22px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--secondary, #8e8e93);
+	font-size: 11px;
+}
+.train-expand i { transition: transform 0.18s ease; }
+.train-expand.open i { transform: rotate(180deg); }
+
+/* 展开的时刻表 */
+.train-detail {
+	margin: -6px 0 10px;
+	padding: 8px 12px;
+	background: #f5f7fa;
+	border-radius: 10px;
+}
+.detail-stop {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 5px 0;
+	font-size: 12px;
+	color: #4B5563;
+}
+.ds-no {
+	width: 28px;
+	flex-shrink: 0;
+	color: #8e8e93;
+	font-variant-numeric: tabular-nums;
+}
+.ds-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 出发/到达站高亮 */
+.ds-name.now { color: #1E6FD9; font-weight: 600; }
+.ds-time {
+	flex-shrink: 0;
+	font-variant-numeric: tabular-nums;
+	color: #6B7280;
+}
+.loading-inline, .empty-inline {
+	padding: 8px 0;
+	text-align: center;
+	font-size: 12px;
+	color: #8e8e93;
+}
+
+/* 小时刻表里可点击的站名：淡蓝；出发/到达站深蓝加粗 */
+.ds-name.tappable { color: #7EB3E8; }
+.ds-name.tappable:active { opacity: 0.6; }
+.ds-name.tappable.now { color: #1E6FD9; font-weight: 600; }
+	/* =========================================================
+	 * 桌面端（宽屏）布局
+	 * 1) 搜索表单横排：出发 / 互换 / 到达 / 日期 / 查询 一行完成
+	 * 2) 车次结果两列网格；展开的时刻表占满整行并改为宽表格
+	 * ========================================================= */
+	@media (min-width: 900px) {
+		.page { min-height: 0; padding: 0; }
+
+		/* —— 搜索表单 —— */
+		.search-form { padding: 18px 20px; margin-bottom: 18px; }
+		.form-row { gap: 12px; margin-bottom: 0; }
+		.form-row.date-row { margin-top: 0; flex: 0 0 auto; display: flex; align-items: flex-end; gap: 12px; }
+		.search-form {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: flex-end;
+			gap: 16px;
+		}
+		.search-form .form-row:first-child { flex: 1 1 420px; min-width: 0; }
+		.form-input, .date-picker { height: 44px; line-height: 44px; font-size: 15px; }
+		.swap-btn { margin-top: 0; align-self: flex-end; margin-bottom: 3px; cursor: pointer; }
+		.date-item { width: 190px; flex: none; }
+		.search-btn { height: 44px; line-height: 44px; padding: 0 30px; cursor: pointer; }
+
+		/* —— 结果头部 —— */
+		.result-section { margin-top: 0; }
+		.result-route { font-size: 19px; }
+		.result-header { margin-bottom: 6px; }
+
+		/* —— 车次卡片 —— */
+		.train-list {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 14px;
+		}
+		.train-card {
+			padding: 16px 18px;
+			cursor: pointer;
+			transition: box-shadow 0.2s ease, transform 0.2s ease;
+		}
+		.train-card:hover { transform: translateY(-1px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.10); }
+		.train-no { font-size: 21px; }
+		/* 展开标记在鼠标悬停时始终可见 */
+		.train-expand { cursor: pointer; }
+		.train-expand:hover { color: var(--theme-text); }
+
+		/* —— 展开的时刻表：占满整行，改为多列信息表 —— */
+		.train-detail {
+			grid-column: 1 / -1;
+			margin: 0 0 4px;
+			padding: 10px 16px;
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+			gap: 0 18px;
+		}
+		.detail-stop { padding: 7px 0; border-bottom: 0.5px solid var(--separator); }
+		.ds-no { width: 24px; }
+		.ds-name { font-size: 13px; }
+		.ds-time { font-size: 12px; }
+		.loading-inline, .empty-inline { grid-column: 1 / -1; }
+
+		/* 空态与耗时 */
+		.empty-state { grid-column: 1 / -1; padding: 80px 0; }
+		.elapsed { grid-column: 1 / -1; }
+	}
+
+</style>
